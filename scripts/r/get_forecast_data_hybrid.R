@@ -54,6 +54,7 @@ cumulative_path <- "data/output/daily_municipal_forecast.csv.gz"
 dir.create("data/output", recursive = TRUE, showWarnings = FALSE)
 lock_path <- paste0(cumulative_path, ".lock")
 LOCK_TIMEOUT_SECONDS <- 600
+LOCK_STALE_SECONDS <- 300   # a lock older than this was left behind by a job that was stopped
 LOCK_SLEEP_SECONDS <- 1
 
 # Load API keys and set for climaemet
@@ -138,19 +139,28 @@ if (nrow(cumulative_data)) {
   }
 }
 
+# Each job writes a temporary file of its own: two jobs writing the same one left a damaged file, from which the next
+# job read only the first part, and the rest was lost (19 March, 9 April, 11, 13 and 31 December 2026).
 save_cumulative_data <- function(path, dt) {
-  tmp_path <- paste0(path, ".tmp")
+  tmp_path <- sprintf("%s.%s_%d.tmp", path, Sys.info()[["nodename"]], Sys.getpid())
+  on.exit(unlink(tmp_path), add = TRUE)
   fwrite(dt, tmp_path)
-  file.rename(tmp_path, path)
+  if (!file.rename(tmp_path, path)) stop("Unable to replace ", path)
 }
 
+# The lock is a folder. Creating a folder is a single step that succeeds for one job only, also when the jobs run on
+# different nodes; looking whether a file exists and then creating it are two, and two jobs could pass at once.
 acquire_file_lock <- function(path, timeout = LOCK_TIMEOUT_SECONDS, sleep = LOCK_SLEEP_SECONDS) {
   start_time <- Sys.time()
   repeat {
-    if (!file.exists(path)) {
-      if (file.create(path)) {
-        return(TRUE)
-      }
+    if (dir.create(path, showWarnings = FALSE)) {
+      return(TRUE)
+    }
+    lock_age <- as.numeric(difftime(Sys.time(), file.mtime(path), units = "secs"))
+    if (!is.na(lock_age) && lock_age > LOCK_STALE_SECONDS) {
+      cat("Removing a lock left behind", round(lock_age), "seconds ago\n")
+      unlink(path, recursive = TRUE)
+      next
     }
     if (difftime(Sys.time(), start_time, units = "secs") > timeout) {
       stop("Unable to acquire file lock at ", path, " within timeout.")
@@ -160,9 +170,7 @@ acquire_file_lock <- function(path, timeout = LOCK_TIMEOUT_SECONDS, sleep = LOCK
 }
 
 release_file_lock <- function(path) {
-  if (file.exists(path)) {
-    unlink(path)
-  }
+  unlink(path, recursive = TRUE)
 }
 
 persist_batch <- function(batch_dt) {

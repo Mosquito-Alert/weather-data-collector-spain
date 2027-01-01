@@ -34,6 +34,12 @@ fi
 
 KEY_POOL=${KEY_POOLS[$((SHARD_INDEX-1))]}
 
+# The file as the day before left it, in case today's run damages it (the first job makes the copy, before any job has
+# forecasts to add)
+if [ ${SHARD_INDEX} -eq 1 ] && [ -f data/output/daily_municipal_forecast.csv.gz ]; then
+    cp -p data/output/daily_municipal_forecast.csv.gz data/output/daily_municipal_forecast_previous.csv.gz
+fi
+
 # Dataset 4: Municipal forecasts
 EXIT_CODE=0
 echo "Dataset 4: Municipal forecasts shard ${SHARD_INDEX}/${SHARD_COUNT} using key pool '${KEY_POOL}'..."
